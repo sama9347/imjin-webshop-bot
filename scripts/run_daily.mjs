@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { chromium } from 'playwright';
 
 const WEBSHOP_URL = 'https://webshop.joycity.com/ko/imjin';
@@ -18,7 +19,9 @@ function loadStorageState() {
   const b64 = process.env.JOYCITY_STORAGE_STATE_B64?.trim();
   if (b64) {
     try {
-      const decoded = Buffer.from(b64, 'base64').toString('utf8');
+      const decoded = b64.startsWith('gz:')
+        ? zlib.gunzipSync(Buffer.from(b64.slice(3), 'base64')).toString('utf8')
+        : Buffer.from(b64, 'base64').toString('utf8');
       const parsed = JSON.parse(decoded);
       if (!parsed || !Array.isArray(parsed.cookies)) {
         throw new Error('cookies array missing');
@@ -491,9 +494,25 @@ function writeSummary(payload, sheetResult) {
   }
 }
 
+async function launchHeadlessBrowser() {
+  try {
+    return await chromium.launch({ headless: true });
+  } catch (err) {
+    for (const channel of ['chrome', 'msedge']) {
+      try {
+        console.log(`[browser] 기본 Chromium 미설치로 시스템 ${channel} 채널 사용`);
+        return await chromium.launch({ headless: true, channel });
+      } catch {
+        // Try next channel
+      }
+    }
+    throw err;
+  }
+}
+
 async function main() {
   const storageState = loadStorageState();
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchHeadlessBrowser();
   let page;
 
   try {
