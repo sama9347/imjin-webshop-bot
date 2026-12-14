@@ -1,0 +1,9 @@
+node_modules/
+storage_state.json
+storage_state.b64.txt
+.env
+.env.*
+artifacts/
+*.png
+*.log
+.DS_Store

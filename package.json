@@ -1,0 +1,16 @@
+{
+  "name": "imjin-webshop-bot",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "capture-session": "node scripts/capture_session.mjs",
+    "run-daily": "node scripts/run_daily.mjs",
+    "dry-run": "node scripts/run_daily.mjs --dry-run"
+  },
+  "dependencies": {
+    "playwright": "^1.50.0"
+  }
+}

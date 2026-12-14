@@ -1,0 +1,44 @@
+name: Daily Joycity Webshop Automation
+
+on:
+  schedule:
+    # 매일 오전 10:00 KST (UTC 01:00)
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+jobs:
+  daily-webshop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run daily Joycity webshop bot
+        env:
+          JOYCITY_STORAGE_STATE_B64: ${{ secrets.JOYCITY_STORAGE_STATE_B64 }}
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          APPS_SCRIPT_SECRET: ${{ secrets.APPS_SCRIPT_SECRET }}
+        run: node scripts/run_daily.mjs
+
+      - name: Upload failure screenshot artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webshop-failure-artifacts
+          path: artifacts/
+          retention-days: 7
+          if-no-files-found: ignore
