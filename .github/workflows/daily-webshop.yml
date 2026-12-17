@@ -5,6 +5,12 @@ on:
     # 매일 오전 10:00 KST (UTC 01:00)
     - cron: '0 1 * * *'
   workflow_dispatch:
+    inputs:
+      claim_free_gift:
+        description: '오늘의 무료 선물 수령 여부 (false면 상품 목록만 빠르게 동기화)'
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   daily-webshop:
@@ -32,6 +38,7 @@ jobs:
           JOYCITY_STORAGE_STATE_B64: ${{ secrets.JOYCITY_STORAGE_STATE_B64 }}
           APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
           APPS_SCRIPT_SECRET: ${{ secrets.APPS_SCRIPT_SECRET }}
+          SKIP_CLAIM: ${{ github.event_name == 'workflow_dispatch' && (inputs.claim_free_gift == false || inputs.claim_free_gift == 'false') && 'true' || 'false' }}
         run: node scripts/run_daily.mjs
 
       - name: Upload failure screenshot artifacts

@@ -9,7 +9,7 @@ const ARTIFACTS_DIR = path.resolve(process.cwd(), 'artifacts');
 
 const args = new Set(process.argv.slice(2));
 const DRY_RUN = args.has('--dry-run');
-const NO_CLAIM = args.has('--no-claim');
+const NO_CLAIM = args.has('--no-claim') || process.env.SKIP_CLAIM === 'true';
 
 function ensureArtifactsDir() {
   fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
@@ -529,14 +529,22 @@ function writeSummary(payload, sheetResult) {
   if (sheetResult) {
     lines.push(
       `### 구글 시트 '현질 가치' 반영 결과`,
-      `- 신규 등록: **${sheetResult.added?.length || 0}건** / 중복 건너뜀: **${sheetResult.skipped?.length || 0}건** / 이전 일일상점 판매종료: **${sheetResult.ended?.length || 0}건**`,
+      `- 신규 등록: **${sheetResult.added?.length || 0}건** / 중복 건너뜀: **${sheetResult.skipped?.length || 0}건** / 판매종료 처리: **${sheetResult.ended?.length || 0}건** / 판매재개: **${sheetResult.reopened?.length || 0}건**`,
       '',
     );
 
     if (sheetResult.ended?.length) {
-      lines.push('#### 자동 판매종료 처리된 이전 일일상점');
+      lines.push('#### 자동 판매종료 처리된 웹샵 패키지');
       for (const e of sheetResult.ended) {
         lines.push(`- ${e.name} (\`${e.range}\`)`);
+      }
+      lines.push('');
+    }
+
+    if (sheetResult.reopened?.length) {
+      lines.push('#### 판매재개 처리된 웹샵 패키지');
+      for (const r of sheetResult.reopened) {
+        lines.push(`- ${r.name} (\`${r.range}\`)`);
       }
       lines.push('');
     }

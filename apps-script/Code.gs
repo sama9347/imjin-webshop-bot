@@ -136,6 +136,13 @@ function isDailyLabelOrName(label, name) {
   return s.indexOf('일일상점') !== -1 || s.indexOf('일일 상점') !== -1;
 }
 
+function isWebshopLabel(label) {
+  var s = String(label || '').trim();
+  if (!s) return false;
+  if (s.indexOf('[웹샵]') === 0) return true;
+  return /^(일일\s*상점|한정\s*구성|오픈\s*기념|웹샵)/.test(s);
+}
+
 function extractIsoDate(text) {
   var m = String(text || '').match(/\[(\d{4}-\d{2}-\d{2})\]/);
   return m ? m[1] : null;
@@ -269,19 +276,9 @@ function doPost(e) {
     var templateBandRow = Math.min(state.highestBandStart, 49);
 
     var ended = [];
-    for (var os = 0; os < state.occupiedSlots.length; os++) {
-      var occ = state.occupiedSlots[os];
-      if (!isDailyLabelOrName(occ.label, occ.name)) continue;
-      var slotDate = extractIsoDate(occ.name);
-      if (slotDate !== todayKst && occ.label.indexOf('판매종료') === -1) {
-        sheet.getRange(occ.row, occ.col).setValue('일일 상점 (판매종료)');
-        ended.push({ name: occ.name, range: occ.range });
-      }
-    }
-
-    var addedSlots = [];
-    var skipped = [];
-    var unmapped = [];
+    var reopened = [];
+    var normalizedPackages = [];
+    var liveKeys = {};
 
     for (var i = 0; i < packages.length; i++) {
       var pkg = packages[i];
@@ -298,8 +295,51 @@ function doPost(e) {
       }
 
       var dedupeKey = name + '__' + priceKrw;
-      if (state.existingKeys[dedupeKey]) {
-        skipped.push({ name: name, priceKrw: priceKrw });
+      if (liveKeys[dedupeKey]) continue;
+      liveKeys[dedupeKey] = true;
+
+      var baseLabel = isDaily ? '일일 상점' : (rawCategory || '웹샵');
+      var label = baseLabel.indexOf('[웹샵]') === 0 ? baseLabel : '[웹샵] ' + baseLabel;
+
+      normalizedPackages.push({
+        name: name,
+        priceKrw: priceKrw,
+        dedupeKey: dedupeKey,
+        label: label,
+        items: pkg.items,
+      });
+    }
+
+    if (normalizedPackages.length > 0) {
+      for (var os = 0; os < state.occupiedSlots.length; os++) {
+        var occ = state.occupiedSlots[os];
+        if (!isWebshopLabel(occ.label)) continue;
+
+        var occIsDaily = isDailyLabelOrName(occ.label, occ.name);
+        var occKey = occ.name + '__' + occ.priceVal;
+        var isLive = Boolean(liveKeys[occKey]) && (!occIsDaily || extractIsoDate(occ.name) === todayKst);
+
+        if (!isLive) {
+          if (occ.label.indexOf('판매종료') === -1) {
+            sheet.getRange(occ.row, occ.col).setValue(occ.label + ' (판매종료)');
+            ended.push({ name: occ.name, range: occ.range });
+          }
+        } else if (occ.label.indexOf('판매종료') !== -1) {
+          var cleanLabel = occ.label.replace(/\s*\(판매\s*종료\)/g, '').trim();
+          sheet.getRange(occ.row, occ.col).setValue(cleanLabel);
+          reopened.push({ name: occ.name, range: occ.range });
+        }
+      }
+    }
+
+    var addedSlots = [];
+    var skipped = [];
+    var unmapped = [];
+
+    for (var j = 0; j < normalizedPackages.length; j++) {
+      var np = normalizedPackages[j];
+      if (state.existingKeys[np.dedupeKey]) {
+        skipped.push({ name: np.name, priceKrw: np.priceKrw });
         continue;
       }
 
@@ -312,16 +352,15 @@ function doPost(e) {
       }
 
       var slot = state.emptySlots.shift();
-      var label = isDaily ? '일일 상점' : (rawCategory || '웹샵');
-      var itemRows = normalizePackageItems(pkg.items, lookup, name, unmapped);
+      var itemRows = normalizePackageItems(np.items, lookup, np.name, unmapped);
 
-      sheet.getRange(slot.row, slot.col, 1, 3).setValues([[label, name, priceKrw]]);
+      sheet.getRange(slot.row, slot.col, 1, 3).setValues([[np.label, np.name, np.priceKrw]]);
       sheet.getRange(slot.row + 2, slot.col, 8, 2).setValues(itemRows);
 
-      state.existingKeys[dedupeKey] = true;
+      state.existingKeys[np.dedupeKey] = true;
       addedSlots.push({
-        name: name,
-        priceKrw: priceKrw,
+        name: np.name,
+        priceKrw: np.priceKrw,
         row: slot.row,
         col: slot.col,
         range: colToA1(slot.col) + slot.row + ':' + colToA1(slot.col + 3) + (slot.row + 10),
@@ -365,6 +404,7 @@ function doPost(e) {
     return jsonResponse({
       ok: true,
       ended: ended,
+      reopened: reopened,
       added: added,
       skipped: skipped,
       unmapped: unmapped,
