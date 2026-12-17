@@ -45,9 +45,52 @@ function loadStorageState() {
   );
 }
 
+const USD_TO_KRW = {
+  '0.99': 1500,
+  '1.99': 3000,
+  '3.79': 6000,
+  '3.99': 6000,
+  '5.99': 9900,
+  '6.19': 9900,
+  '7.49': 12000,
+  '14.99': 24000,
+  '21.99': 36000,
+  '36.99': 60000,
+  '73.99': 120000,
+  '74.99': 120000,
+};
+
+function getTodayKstDate() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function isDailyShopPackage(tab, category, name) {
+  return [tab, category, name].some((v) => String(v || '').includes('일일'));
+}
+
 function parseKrw(text) {
   if (!text) return 0;
   if (text.includes('무료')) return 0;
+  if (text.includes('₩') || text.includes('원')) {
+    const digits = text.replace(/[^\d]/g, '');
+    return digits ? Number.parseInt(digits, 10) : 0;
+  }
+  const usdMatch = text.match(/(\d+(?:\.\d{1,2})?)/);
+  if (usdMatch && (text.includes('$') || /USD/i.test(text) || /\d+\.\d{2}/.test(text))) {
+    const usd = Number.parseFloat(usdMatch[1]);
+    const key = usd.toFixed(2);
+    if (USD_TO_KRW[key] !== undefined) {
+      return USD_TO_KRW[key];
+    }
+    const approx = Math.round((usd * 1600) / 100) * 100;
+    console.warn(`[warn] 미등록 USD 가격 변환: "${text}" -> ₩${approx.toLocaleString()}`);
+    return approx;
+  }
   const digits = text.replace(/[^\d]/g, '');
   return digits ? Number.parseInt(digits, 10) : 0;
 }
@@ -146,18 +189,38 @@ async function closeDetailSubModal(page) {
 }
 
 async function extractItemsFromOpenModal(page, modal) {
+  let detailItems = [];
   const detailTrigger = modal.locator('button[aria-label="included items detail"]').first();
   if (await detailTrigger.isVisible().catch(() => false)) {
     await detailTrigger.click();
     const detailPanel = page.locator('div.item-detail-panel');
     await detailPanel.waitFor({ state: 'visible', timeout: 8000 });
+
+    const countText = (await detailPanel.locator('p.tabular-nums').first().innerText().catch(() => '')).trim();
+    const countMatch = countText.match(/\/\s*(\d+)/);
+    const expectedCount = countMatch ? Number.parseInt(countMatch[1], 10) : 1;
+
+    await page
+      .waitForFunction(
+        (minCount) => {
+          const panel = document.querySelector('div.item-detail-panel');
+          if (!panel) return false;
+          const slides = panel.querySelectorAll(
+            'swiper-container.item-detail-swiper swiper-slide.item-detail-slide',
+          );
+          if (slides.length < minCount) return false;
+          return Array.from(slides).some((el) => (el.querySelector('dl dt')?.textContent || '').trim().length > 0);
+        },
+        expectedCount,
+        { timeout: 3000 },
+      )
+      .catch(() => {});
     await page.waitForTimeout(300);
 
     const slides = detailPanel.locator(
       'swiper-container.item-detail-swiper swiper-slide.item-detail-slide',
     );
     const slideCount = await slides.count();
-    const items = [];
 
     for (let i = 0; i < slideCount; i++) {
       const slide = slides.nth(i);
@@ -171,17 +234,16 @@ async function extractItemsFromOpenModal(page, modal) {
       });
 
       if (slideData.isGuildGift || !slideData.name) continue;
-      items.push({
+      detailItems.push({
         name: slideData.name,
         qty: parseQty(slideData.qtyText),
       });
     }
 
     await closeDetailSubModal(page);
-    if (items.length > 0) return items;
   }
 
-  // Fallback: swiper preview strip
+  // Fallback / cross-check: swiper preview strip
   const previewSlides = modal.locator('swiper-container.item_swiper swiper-slide');
   const previewCount = await previewSlides.count();
   const fallbackItems = [];
@@ -200,7 +262,7 @@ async function extractItemsFromOpenModal(page, modal) {
       });
     }
   }
-  return fallbackItems;
+  return detailItems.length >= fallbackItems.length ? detailItems : fallbackItems;
 }
 
 async function handleDailyFreeGift(page) {
@@ -314,7 +376,7 @@ async function handleDailyFreeGift(page) {
   };
 }
 
-async function collectAllPaidPackages(page) {
+async function collectAllPaidPackages(page, todayKst) {
   const tabMeta = await page.locator('div.scroll-category button[data-tab-kind]').evaluateAll((btns) =>
     btns.map((btn) => ({
       tabKind: btn.getAttribute('data-tab-kind') || '',
@@ -356,8 +418,12 @@ async function collectAllPaidPackages(page) {
       const prePrice = parseKrw(cardPriceText);
       if (!cardName || prePrice <= 0) continue;
 
-      const preKey = `${cardName}__${prePrice}`;
-      if (seen.has(preKey)) continue;
+      const preIsDaily = isDailyShopPackage(tab.label, tab.label, cardName);
+      const preDatedName =
+        preIsDaily && !/^\[\d{4}-\d{2}-\d{2}\]\s*/.test(cardName)
+          ? `[${todayKst}] ${cardName}`
+          : cardName;
+      if (seen.has(`${preDatedName}__${prePrice}`)) continue;
 
       // Open info modal by clicking product title (NEVER price/buy button)
       await card.locator('h3.item_name').first().click();
@@ -384,20 +450,26 @@ async function collectAllPaidPackages(page) {
         .trim();
 
       const priceKrw = parseKrw(modalPriceText) || prePrice;
-      const finalKey = `${modalName}__${priceKrw}`;
+      let category = modalBadge || tab.label;
+      if (category === '전체' && modalName.startsWith('[') && modalName.includes(']')) {
+        category = modalName.slice(1, modalName.indexOf(']')).trim() || '전체';
+      }
+
+      const isDailyShop = isDailyShopPackage(tab.label, category, modalName);
+      const finalName =
+        isDailyShop && !/^\[\d{4}-\d{2}-\d{2}\]\s*/.test(modalName)
+          ? `[${todayKst}] ${modalName}`
+          : modalName;
+      const finalKey = `${finalName}__${priceKrw}`;
 
       if (priceKrw > 0 && !seen.has(finalKey)) {
         const items = await extractItemsFromOpenModal(page, modal);
-        let category = modalBadge || tab.label;
-        if (category === '전체' && modalName.startsWith('[') && modalName.includes(']')) {
-          category = modalName.slice(1, modalName.indexOf(']')).trim() || '전체';
-        }
-
         seen.set(finalKey, {
           tab: tab.label,
           category,
-          name: modalName,
+          name: finalName,
           priceKrw,
+          isDailyShop,
           items,
         });
       }
@@ -457,9 +529,17 @@ function writeSummary(payload, sheetResult) {
   if (sheetResult) {
     lines.push(
       `### 구글 시트 '현질 가치' 반영 결과`,
-      `- 신규 등록: **${sheetResult.added?.length || 0}건** / 중복 건너뜀: **${sheetResult.skipped?.length || 0}건**`,
+      `- 신규 등록: **${sheetResult.added?.length || 0}건** / 중복 건너뜀: **${sheetResult.skipped?.length || 0}건** / 이전 일일상점 판매종료: **${sheetResult.ended?.length || 0}건**`,
       '',
     );
+
+    if (sheetResult.ended?.length) {
+      lines.push('#### 자동 판매종료 처리된 이전 일일상점');
+      for (const e of sheetResult.ended) {
+        lines.push(`- ${e.name} (\`${e.range}\`)`);
+      }
+      lines.push('');
+    }
 
     if (sheetResult.added?.length) {
       lines.push('| 패키지명 | 가격 | 거래소 가치 | 효율 | 시트 위치 |');
@@ -538,12 +618,14 @@ async function main() {
 
     console.log(`[auth] 로그인 확인 완료 (${auth.character || '계정 배지 확인'})`);
 
+    const todayKst = getTodayKstDate();
     const dailyFreeGift = await handleDailyFreeGift(page);
-    const packages = await collectAllPaidPackages(page);
+    const packages = await collectAllPaidPackages(page, todayKst);
 
     const payload = {
       source: 'joycity-webshop-bot',
       runAtIso: new Date().toISOString(),
+      todayKst,
       character: auth.character,
       dailyFreeGift,
       packages,

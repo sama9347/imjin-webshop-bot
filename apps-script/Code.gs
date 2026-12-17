@@ -131,6 +131,16 @@ function normalizePackageItems(rawItems, lookup, pkgName, unmappedOut) {
   return mappedList;
 }
 
+function isDailyLabelOrName(label, name) {
+  var s = String(label || '') + ' ' + String(name || '');
+  return s.indexOf('일일상점') !== -1 || s.indexOf('일일 상점') !== -1;
+}
+
+function extractIsoDate(text) {
+  var m = String(text || '').match(/\[(\d{4}-\d{2}-\d{2})\]/);
+  return m ? m[1] : null;
+}
+
 function scanExistingSlots(sheet) {
   var lastRow = Math.max(sheet.getLastRow(), 59);
   var maxBandRow = 1 + Math.floor((lastRow - 1) / BAND_STRIDE) * BAND_STRIDE;
@@ -138,6 +148,7 @@ function scanExistingSlots(sheet) {
   var grid = sheet.getRange(1, 1, readRows, 14).getValues();
 
   var existingKeys = {};
+  var occupiedSlots = [];
   var emptySlots = [];
   var highestBandStart = 1;
 
@@ -158,6 +169,7 @@ function scanExistingSlots(sheet) {
     highestBandStart = r;
     for (var cj = 0; cj < BLOCK_START_COLS.length; cj++) {
       var col = BLOCK_START_COLS[cj];
+      var label = String(grid[r - 1][col - 1] || '').trim();
       var pkgName = String(grid[r - 1][col] || '').trim();
       var priceVal = Number(grid[r - 1][col + 1] || 0);
 
@@ -165,12 +177,21 @@ function scanExistingSlots(sheet) {
         emptySlots.push({ row: r, col: col });
       } else {
         existingKeys[pkgName + '__' + priceVal] = true;
+        occupiedSlots.push({
+          row: r,
+          col: col,
+          label: label,
+          name: pkgName,
+          priceVal: priceVal,
+          range: colToA1(col) + r + ':' + colToA1(col + 3) + (r + 10),
+        });
       }
     }
   }
 
   return {
     existingKeys: existingKeys,
+    occupiedSlots: occupiedSlots,
     emptySlots: emptySlots,
     highestBandStart: highestBandStart,
   };
@@ -189,7 +210,7 @@ function appendTemplateBand(sheet, templateStartRow, newBandRow) {
   var freshSlots = [];
   for (var i = 0; i < BLOCK_START_COLS.length; i++) {
     var col = BLOCK_START_COLS[i];
-    sheet.getRange(newBandRow, col, 1, 3).setValues([['', '품명', 0]]);
+    sheet.getRange(newBandRow, col, 1, 3).setValues([['', '품명', 60000]]);
     sheet.getRange(newBandRow + 2, col, 8, 2).setValues([
       ['', ''],
       ['', ''],
@@ -239,9 +260,24 @@ function doPost(e) {
       return jsonResponse({ ok: false, error: "시트를 찾을 수 없습니다: " + SHEET_CASH_VALUE });
     }
 
+    var todayKst =
+      String(body.todayKst || '').trim() ||
+      Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd');
+
     var lookup = buildItemLookup(ss);
     var state = scanExistingSlots(sheet);
     var templateBandRow = Math.min(state.highestBandStart, 49);
+
+    var ended = [];
+    for (var os = 0; os < state.occupiedSlots.length; os++) {
+      var occ = state.occupiedSlots[os];
+      if (!isDailyLabelOrName(occ.label, occ.name)) continue;
+      var slotDate = extractIsoDate(occ.name);
+      if (slotDate !== todayKst && occ.label.indexOf('판매종료') === -1) {
+        sheet.getRange(occ.row, occ.col).setValue('일일 상점 (판매종료)');
+        ended.push({ name: occ.name, range: occ.range });
+      }
+    }
 
     var addedSlots = [];
     var skipped = [];
@@ -251,9 +287,15 @@ function doPost(e) {
       var pkg = packages[i];
       if (!pkg) continue;
 
+      var rawCategory = String(pkg.category || pkg.tab || '').trim();
       var name = String(pkg.name || '').trim();
       var priceKrw = Number(pkg.priceKrw || 0);
       if (!name || !priceKrw || priceKrw <= 0) continue;
+
+      var isDaily = Boolean(pkg.isDailyShop) || isDailyLabelOrName(rawCategory, name);
+      if (isDaily && !extractIsoDate(name)) {
+        name = '[' + todayKst + '] ' + name;
+      }
 
       var dedupeKey = name + '__' + priceKrw;
       if (state.existingKeys[dedupeKey]) {
@@ -270,7 +312,7 @@ function doPost(e) {
       }
 
       var slot = state.emptySlots.shift();
-      var label = String(pkg.category || pkg.tab || '').trim() || '웹샵';
+      var label = isDaily ? '일일 상점' : (rawCategory || '웹샵');
       var itemRows = normalizePackageItems(pkg.items, lookup, name, unmapped);
 
       sheet.getRange(slot.row, slot.col, 1, 3).setValues([[label, name, priceKrw]]);
@@ -322,6 +364,7 @@ function doPost(e) {
 
     return jsonResponse({
       ok: true,
+      ended: ended,
       added: added,
       skipped: skipped,
       unmapped: unmapped,
